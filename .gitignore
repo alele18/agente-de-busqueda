@@ -1,0 +1,19 @@
+# Dependencias y compilaciones
+node_modules/
+dist/
+release/
+
+# Datos locales del agente (claves API, vectores, backups, índice)
+.data/
+.tmp_*/
+*.log
+
+# Variables de entorno y archivos del sistema
+.env
+.env.*
+.DS_Store
+Thumbs.db
+
+# Carpetas locales de prueba del usuario
+Alejandra/
+Carpeta prueba/
