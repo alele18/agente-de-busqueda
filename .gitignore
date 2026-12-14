@@ -1,7 +1,6 @@
-# Dependencias y compilaciones
+# Dependencias y compilaciones temporales
 node_modules/
 dist/
-release/
 
 # Datos locales del agente (claves API, vectores, backups, índice)
 .data/
