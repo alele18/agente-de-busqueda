@@ -1,5 +1,10 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const APP_ROOT_DIR = path.resolve(__dirname, '..');
 
 const LOCAL_EMBEDDING_MODEL = 'Xenova/multilingual-e5-small';
 const E5_NOISE_FLOOR = 0.785;
@@ -8,7 +13,7 @@ const E5_STRONG_CEIL = 0.895;
 /**
  * Divide un texto en fragmentos superpuestos para indexación semántica local.
  */
-function chunkTextForSemantics(text, maxChunkChars = 580, overlapChars = 110, maxChunks = 24) {
+function chunkTextForSemantics(text, maxChunkChars = 720, overlapChars = 100, maxChunks = 8) {
   const clean = (text || '').replace(/\r\n/g, '\n').trim();
   if (!clean) return [];
 
@@ -80,12 +85,34 @@ export class LocalSemanticEngine {
     this._downloading = false;
   }
 
+  hasModelInDir(dirPath) {
+    if (!dirPath) return false;
+    const parts = this.modelId.split('/');
+    const onnxPath = path.join(dirPath, ...parts, 'onnx', 'model_quantized.onnx');
+    const tokPath = path.join(dirPath, ...parts, 'tokenizer.json');
+    return fs.existsSync(onnxPath) && fs.existsSync(tokPath);
+  }
+
+  resolveActiveCacheDir() {
+    if (this.hasModelInDir(this.cacheDir)) {
+      return this.cacheDir;
+    }
+    const candidates = [
+      process.env.APP_BUNDLED_MODELS_DIR,
+      path.join(APP_ROOT_DIR, 'models')
+    ].filter(Boolean);
+    for (const dir of candidates) {
+      if (this.hasModelInDir(dir)) {
+        return dir;
+      }
+    }
+    return this.cacheDir;
+  }
+
   isModelCachedOnDisk() {
     if (this.customEmbedder) return true;
-    const parts = this.modelId.split('/');
-    const onnxPath = path.join(this.cacheDir, ...parts, 'onnx', 'model_quantized.onnx');
-    const tokPath = path.join(this.cacheDir, ...parts, 'tokenizer.json');
-    return fs.existsSync(onnxPath) && fs.existsSync(tokPath);
+    const activeDir = this.resolveActiveCacheDir();
+    return this.hasModelInDir(activeDir);
   }
 
   getStatus() {
@@ -120,6 +147,7 @@ export class LocalSemanticEngine {
     this._loadingPromise = (async () => {
       try {
         this._lastError = null;
+        const activeCacheDir = this.resolveActiveCacheDir();
         if (!cached) {
           this._downloading = true;
           if (!fs.existsSync(this.cacheDir)) {
@@ -128,8 +156,12 @@ export class LocalSemanticEngine {
         }
 
         const { pipeline, env } = await import('@xenova/transformers');
-        env.cacheDir = this.cacheDir;
+        env.cacheDir = cached ? activeCacheDir : this.cacheDir;
         env.allowLocalModels = true;
+        if (env.backends?.onnx?.wasm) {
+          env.backends.onnx.wasm.numThreads = 1;
+          env.backends.onnx.wasm.proxy = false;
+        }
 
         const extractor = await pipeline('feature-extraction', this.modelId, {
           quantized: true,
@@ -182,7 +214,8 @@ export class LocalSemanticEngine {
   writeVectorStore(store) {
     this._memoryStore = store;
     if (this.storage) {
-      this.storage.writeJson('semantic_vectors.json', store);
+      const fullPath = this.storage.getFilePath('semantic_vectors.json');
+      fs.writeFileSync(fullPath, JSON.stringify(store), 'utf-8');
     }
   }
 
@@ -246,6 +279,10 @@ export class LocalSemanticEngine {
               text: chunk.text.slice(0, 320),
               vec
             });
+          }
+          // Ceder el event loop entre fragmentos para no bloquear apertura de archivos ni resúmenes
+          if (!this.customEmbedder) {
+            await new Promise((resolve) => setImmediate(resolve));
           }
         }
 
@@ -311,11 +348,38 @@ export class LocalSemanticEngine {
 
     if (filteredDocs.length === 0) return [];
 
+    // En tests unitarios (customEmbedder) indexamos inline; en producción NUNCA bloqueamos la búsqueda
+    if (this.customEmbedder) {
+      const embed = await this.ensurePipeline({ allowDownload });
+      if (!embed) return [];
+      await this.ensureDocumentsIndexed(filteredDocs, { allowDownload, maxNewDocs: 100 });
+    } else {
+      const store = this.readVectorStore();
+      let hasAnyVector = false;
+      let missingCount = 0;
+      for (const doc of filteredDocs) {
+        const entry = store.docs[doc.id];
+        if (entry && Array.isArray(entry.chunks) && entry.chunks.length > 0) {
+          hasAnyVector = true;
+        } else {
+          missingCount++;
+        }
+      }
+
+      if (missingCount > 0 && this.isModelCachedOnDisk() && !this._indexingPromise) {
+        // Indexar documentos faltantes en segundo plano SIN bloquear la búsqueda actual
+        setImmediate(() => {
+          this.ensureDocumentsIndexed(filteredDocs, { allowDownload: false, maxNewDocs: 20 }).catch(() => { });
+        });
+      }
+
+      if (!hasAnyVector) {
+        return [];
+      }
+    }
+
     const embed = await this.ensurePipeline({ allowDownload });
     if (!embed) return [];
-
-    const maxNew = filteredDocs.length <= 150 ? 100 : 25;
-    await this.ensureDocumentsIndexed(filteredDocs, { allowDownload, maxNewDocs: maxNew });
 
     const queryVec = await embed(`query: ${cleanQuery}`);
     if (!Array.isArray(queryVec) || queryVec.length === 0) return [];

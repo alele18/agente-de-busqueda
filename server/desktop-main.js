@@ -4,7 +4,7 @@ import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { exec } from 'child_process';
+import { exec, spawn } from 'child_process';
 import { StorageManager } from './storage.js';
 import { DocumentExtractor } from './extractor.js';
 import { HybridSearchEngine } from './search-engine.js';
@@ -99,6 +99,9 @@ export class DesktopAppCore {
       lastCompletedAt: null
     };
     this._scanToken = 0;
+    this._centralizedDocsCache = null;
+    this._centralizedById = new Map();
+    this._centralizedByPath = new Map();
 
     this.initSystem();
   }
@@ -107,7 +110,8 @@ export class DesktopAppCore {
     const settings = this.storage.readJson('settings.json', {});
     const rawKey = (settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
     return {
-      localSemanticEnabled: settings.localSemanticEnabled !== undefined ? Boolean(settings.localSemanticEnabled) : true,
+      // IA Local siempre activa: no se permite desactivarla
+      localSemanticEnabled: true,
       geminiFallbackEnabled: settings.geminiFallbackEnabled !== undefined ? Boolean(settings.geminiFallbackEnabled) : true,
       geminiApiKey: rawKey,
       geminiModel: (settings.geminiModel || 'gemini-4-hydrogen').trim()
@@ -469,7 +473,7 @@ export class DesktopAppCore {
       }
     }
 
-    this.storage.writeJson('system_index_cache.json', newCache);
+    this.storage.writeJsonCompact('system_index_cache.json', newCache);
     return systemDocs;
   }
 
@@ -566,26 +570,30 @@ export class DesktopAppCore {
         if (ops % 40 === 0) {
           await yieldLoop();
         }
-        if (systemDocs.length > 0 && systemDocs.length % 250 === 0 && ops % 40 === 0) {
-          this.storage.writeJson('system_docs.json', systemDocs);
-          this.searchEngine.indexDocuments([
+        if (systemDocs.length > 0 && systemDocs.length % 500 === 0 && ops % 40 === 0) {
+          this.storage.writeJsonCompact('system_docs.json', systemDocs);
+          const partialCentralized = [
             ...classifiedDocs,
             ...this.buildInboxSearchDocs(unclassifiedInbox),
             ...systemDocs
-          ]);
+          ];
+          this.setCentralizedDocsCache(partialCentralized);
+          this.searchEngine.indexDocuments(partialCentralized);
         }
       }
     }
 
     if (token !== this._scanToken) return;
 
-    this.storage.writeJson('system_index_cache.json', newCache);
-    this.storage.writeJson('system_docs.json', systemDocs);
-    this.searchEngine.indexDocuments([
+    this.storage.writeJsonCompact('system_index_cache.json', newCache);
+    this.storage.writeJsonCompact('system_docs.json', systemDocs);
+    const allCentralized = [
       ...classifiedDocs,
       ...this.buildInboxSearchDocs(unclassifiedInbox),
       ...systemDocs
-    ]);
+    ];
+    this.setCentralizedDocsCache(allCentralized);
+    this.searchEngine.indexDocuments(allCentralized);
 
     this.indexingStatus = {
       inProgress: false,
@@ -593,6 +601,11 @@ export class DesktopAppCore {
       currentFolder: '',
       lastCompletedAt: new Date().toISOString()
     };
+
+    // Actualizar vectores de IA Local automáticamente en lotes pequeños sin bloquear peticiones HTTP
+    if (!this.isTestMode && this.getAiConfig().localSemanticEnabled && this.localSemanticEngine.isModelCachedOnDisk()) {
+      this.localSemanticEngine.ensureDocumentsIndexed(allCentralized, { allowDownload: false, maxNewDocs: 5 }).catch(() => { });
+    }
   }
 
   getRealUserFolders() {
@@ -662,11 +675,47 @@ export class DesktopAppCore {
     return true;
   }
 
+  setCentralizedDocsCache(docs = []) {
+    this._centralizedDocsCache = docs;
+    this._centralizedById = new Map();
+    this._centralizedByPath = new Map();
+    for (const d of docs) {
+      if (d?.id) this._centralizedById.set(d.id, d);
+      if (d?.path) {
+        const res = path.resolve(d.path);
+        const key = process.platform === 'win32' ? res.toLowerCase() : res;
+        this._centralizedByPath.set(key, d);
+      }
+    }
+  }
+
   getAllCentralizedDocuments() {
+    if (Array.isArray(this._centralizedDocsCache)) {
+      return this._centralizedDocsCache;
+    }
     const classifiedDocs = this.storage.readJson('documents.json', []);
     const inbox = this.storage.readJson('inbox.json', []);
     const systemDocs = this.storage.readJson('system_docs.json', []).filter(d => this.isValidSystemDoc(d));
-    return [...classifiedDocs, ...this.buildInboxSearchDocs(inbox), ...systemDocs];
+    const all = [...classifiedDocs, ...this.buildInboxSearchDocs(inbox), ...systemDocs];
+    this.setCentralizedDocsCache(all);
+    return all;
+  }
+
+  findCentralizedDocument({ documentId = '', filePath = '' } = {}) {
+    if (!Array.isArray(this._centralizedDocsCache)) {
+      this.getAllCentralizedDocuments();
+    }
+    if (documentId && this._centralizedById.has(documentId)) {
+      return this._centralizedById.get(documentId);
+    }
+    if (filePath) {
+      const res = path.resolve(filePath);
+      const key = process.platform === 'win32' ? res.toLowerCase() : res;
+      if (this._centralizedByPath.has(key)) {
+        return this._centralizedByPath.get(key);
+      }
+    }
+    return null;
   }
 
   initSystem() {
@@ -743,7 +792,7 @@ export class DesktopAppCore {
 
     if (syncSystem) {
       systemDocs = this.collectSystemDocuments(activeFolders);
-      this.storage.writeJson('system_docs.json', systemDocs);
+      this.storage.writeJsonCompact('system_docs.json', systemDocs);
     }
 
     this.storage.writeJson('documents.json', classifiedDocs);
@@ -751,11 +800,12 @@ export class DesktopAppCore {
 
     // Índice centralizado único: todas las carpetas de la app + bandeja de entrada + archivos del PC
     const centralizedDocs = [...classifiedDocs, ...this.buildInboxSearchDocs(unclassifiedInbox), ...systemDocs];
+    this.setCentralizedDocsCache(centralizedDocs);
     this.searchEngine.indexDocuments(centralizedDocs);
 
-    // Si el modelo semántico local ya está descargado en disco, actualizar vectores en segundo plano
+    // Si el modelo semántico local ya está descargado en disco, actualizar vectores en lotes pequeños sin bloquear
     if (!this.isTestMode && this.getAiConfig().localSemanticEnabled && this.localSemanticEngine.isModelCachedOnDisk()) {
-      this.localSemanticEngine.ensureDocumentsIndexed(centralizedDocs, { allowDownload: false, maxNewDocs: 40 }).catch(() => { });
+      this.localSemanticEngine.ensureDocumentsIndexed(centralizedDocs, { allowDownload: false, maxNewDocs: 5 }).catch(() => { });
     }
 
     // En modo asíncrono, lanzar escaneo completo del PC en segundo plano sin bloquear el arranque
@@ -776,7 +826,23 @@ export class DesktopAppCore {
 
   startServer() {
     return new Promise((resolve, reject) => {
-      this.server = http.createServer((req, res) => this.handleHttpRequest(req, res));
+      this.server = http.createServer((req, res) => {
+        this.lastHeartbeat = Date.now();
+        this.hasSeenHeartbeat = true;
+        this.handleHttpRequest(req, res).catch((err) => {
+          console.error('Error manejando petición HTTP:', err?.message || err);
+          try {
+            if (!res.headersSent) {
+              res.writeHead(500, { 'Content-Type': 'application/json' });
+            }
+            if (!res.writableEnded) {
+              res.end(JSON.stringify({ ok: false, error: err?.message || 'Error interno del servidor' }));
+            }
+          } catch {
+            // Ignorar si la conexión ya se cerró
+          }
+        });
+      });
 
       this.server.listen(this.port, '127.0.0.1', () => {
         console.log(`=======================================================`);
@@ -917,6 +983,68 @@ export class DesktopAppCore {
         this.reindexAll();
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ success: true, oldName, newName, path: newPath }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return;
+    }
+
+    // 2c. Eliminar una carpeta del agente (de forma segura: mueve archivos al Inbox si el usuario lo pide)
+    if (pathname === '/api/folders/delete' && req.method === 'POST') {
+      const body = await this.parseRequestBody(req);
+      const cleanName = this.sanitizeFolderName(body.folderName);
+      if (!cleanName) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Nombre de carpeta inválido o reservado.' }));
+        return;
+      }
+
+      const folderPath = path.join(this.workspaceDir, cleanName);
+      if (!fs.existsSync(folderPath) || !fs.statSync(folderPath).isDirectory()) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: `La carpeta "${cleanName}" no existe.` }));
+        return;
+      }
+
+      try {
+        const filesInside = this.collectFolderFiles(folderPath, folderPath);
+        const moveFilesToInbox = body.moveFilesToInbox !== false;
+        let movedToInboxCount = 0;
+
+        if (filesInside.length > 0 && !moveFilesToInbox && !body.forceDeleteFiles) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            error: `La carpeta "${cleanName}" contiene ${filesInside.length} archivo(s).`,
+            fileCount: filesInside.length
+          }));
+          return;
+        }
+
+        if (filesInside.length > 0 && moveFilesToInbox) {
+          for (const item of filesInside) {
+            const baseName = path.basename(item.fullPath);
+            let destPath = path.join(this.workspaceDir, baseName);
+            if (fs.existsSync(destPath)) {
+              const ext = path.extname(baseName);
+              const stem = path.basename(baseName, ext);
+              destPath = path.join(this.workspaceDir, `${stem}_${Date.now()}${ext}`);
+            }
+            fs.copyFileSync(item.fullPath, destPath);
+            fs.unlinkSync(item.fullPath);
+            movedToInboxCount++;
+          }
+        }
+
+        fs.rmSync(folderPath, { recursive: true, force: true });
+        this.reindexAll({ skipSystem: true });
+
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          success: true,
+          folderName: cleanName,
+          movedToInboxCount
+        }));
       } catch (err) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: err.message }));
@@ -1147,9 +1275,9 @@ export class DesktopAppCore {
       const body = await this.parseRequestBody(req);
       const settings = this.storage.readJson('settings.json', {});
 
-      if (typeof body.localSemanticEnabled === 'boolean') {
-        settings.localSemanticEnabled = body.localSemanticEnabled;
-      }
+      // IA Local siempre activa: nunca permitir desactivarla
+      settings.localSemanticEnabled = true;
+
       if (typeof body.geminiFallbackEnabled === 'boolean') {
         settings.geminiFallbackEnabled = body.geminiFallbackEnabled;
       }
@@ -1336,6 +1464,7 @@ export class DesktopAppCore {
       let inbox = this.storage.readJson('inbox.json', []);
       inbox = inbox.filter(i => i.id !== id);
       this.storage.writeJson('inbox.json', inbox);
+      this._centralizedDocsCache = null;
 
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: true }));
@@ -1403,19 +1532,8 @@ export class DesktopAppCore {
     if (pathname === '/api/document/summary' && req.method === 'POST') {
       const body = await this.parseRequestBody(req);
       const { documentId, filePath } = body || {};
-      const allDocs = this.getAllCentralizedDocuments();
       const targetPath = filePath ? path.resolve(filePath) : '';
-      const targetKey = targetPath ? (process.platform === 'win32' ? targetPath.toLowerCase() : targetPath) : '';
-
-      const matchedDoc = allDocs.find(d => {
-        if (documentId && d.id === documentId) return true;
-        if (targetKey && d.path) {
-          const dRes = path.resolve(d.path);
-          const dKey = process.platform === 'win32' ? dRes.toLowerCase() : dRes;
-          return dKey === targetKey;
-        }
-        return false;
-      });
+      const matchedDoc = this.findCentralizedDocument({ documentId, filePath: targetPath });
 
       const resolvedFile = matchedDoc?.path ? path.resolve(matchedDoc.path) : targetPath;
       if (!matchedDoc || !resolvedFile || !fs.existsSync(resolvedFile) || !fs.statSync(resolvedFile).isFile()) {
@@ -1441,11 +1559,18 @@ export class DesktopAppCore {
 
       const fileExt = path.extname(resolvedFile).toLowerCase();
       let cleanContent = matchedDoc.content || '';
+      const fileSizeBytes = (() => {
+        try { return fs.statSync(resolvedFile).size; } catch { return 0; }
+      })();
       const needsReextract = !cleanContent.trim()
         || /<\/?w:[a-z]+/i.test(cleanContent)
         || (fileExt === '.xlsx' && /SUM\(|E\d+F\d+|\d+\.\d{8,}/.test(cleanContent));
-      if (needsReextract) {
-        cleanContent = DocumentExtractor.extractContent(resolvedFile) || cleanContent;
+      if (needsReextract && fileSizeBytes <= 45 * 1024 * 1024) {
+        try {
+          cleanContent = DocumentExtractor.extractContent(resolvedFile) || cleanContent;
+        } catch (err) {
+          console.warn('No se pudo extraer texto para resumen:', err.message);
+        }
       }
 
       const result = await AiAgentAssistant.summarizeDocumentAsync(matchedDoc, cleanContent);
@@ -1479,13 +1604,7 @@ export class DesktopAppCore {
       }
 
       const resolvedReq = path.resolve(requestedPath);
-      const keyReq = process.platform === 'win32' ? resolvedReq.toLowerCase() : resolvedReq;
-      const allDocs = this.getAllCentralizedDocuments();
-      const matchedDoc = allDocs.find(d => {
-        const dRes = path.resolve(d.path || '');
-        const dKey = process.platform === 'win32' ? dRes.toLowerCase() : dRes;
-        return dKey === keyReq;
-      });
+      const matchedDoc = this.findCentralizedDocument({ filePath: resolvedReq });
 
       if (!matchedDoc || !fs.existsSync(resolvedReq) || !fs.statSync(resolvedReq).isFile()) {
         res.writeHead(404, { 'Content-Type': 'application/json' });
@@ -1512,9 +1631,10 @@ export class DesktopAppCore {
       }
 
       const hasStaleXml = /<\/?w:[a-z]+/i.test(matchedDoc.content || '');
-      const textContent = (matchedDoc.content && matchedDoc.content.trim().length > 0 && !hasStaleXml)
+      const isHugeFile = stat.size > 10 * 1024 * 1024;
+      let textContent = (matchedDoc.content && matchedDoc.content.trim().length > 0 && !hasStaleXml)
         ? matchedDoc.content
-        : DocumentExtractor.extractContent(resolvedReq);
+        : (isHugeFile ? (matchedDoc.summary || '') : DocumentExtractor.extractContent(resolvedReq));
       const lines = (textContent || '')
         .split(/\r?\n+/)
         .map(l => l.trim())
@@ -1523,7 +1643,7 @@ export class DesktopAppCore {
       const estimatedPages = Math.max(1, Math.ceil((textContent || '').length / 1800));
 
       let imageDataUrl = null;
-      if (ext === '.docx' || ext === '.odt') {
+      if (!isHugeFile && (ext === '.docx' || ext === '.odt')) {
         try {
           const buf = fs.readFileSync(resolvedReq);
           const mediaEntries = DocumentExtractor.extractZipEntries(buf, (entryName) =>
@@ -1565,14 +1685,9 @@ export class DesktopAppCore {
       }
 
       const resolvedReq = path.resolve(requestedPath);
-      const keyReq = process.platform === 'win32' ? resolvedReq.toLowerCase() : resolvedReq;
-      const indexedPaths = new Set(
-        this.getAllCentralizedDocuments().map(d =>
-          process.platform === 'win32' ? path.resolve(d.path).toLowerCase() : path.resolve(d.path)
-        )
-      );
+      const matchedDoc = this.findCentralizedDocument({ filePath: resolvedReq });
 
-      if (!indexedPaths.has(keyReq) || !fs.existsSync(resolvedReq) || !fs.statSync(resolvedReq).isFile()) {
+      if (!matchedDoc || !fs.existsSync(resolvedReq) || !fs.statSync(resolvedReq).isFile()) {
         res.writeHead(404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Archivo no encontrado en el índice' }));
         return;
@@ -1690,6 +1805,37 @@ export class DesktopAppCore {
       return;
     }
 
+    if (pathname === '/api/backup/restore' && req.method === 'POST') {
+      const body = await this.parseRequestBody(req);
+      try {
+        let zipInput = null;
+        if (body?.base64) {
+          zipInput = Buffer.from(String(body.base64), 'base64');
+        } else if (body?.filePath && fs.existsSync(body.filePath)) {
+          zipInput = path.resolve(body.filePath);
+        }
+
+        if (!zipInput) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Adjunta un archivo de respaldo .zip válido para restaurar.' }));
+          return;
+        }
+
+        const restoreReport = this.storage.restoreBackup(zipInput, { workspaceDir: this.workspaceDir });
+        const reindexStats = this.reindexAll({ skipSystem: true });
+
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          ...restoreReport,
+          ...reindexStats
+        }));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err.message }));
+      }
+      return;
+    }
+
     if (pathname === '/api/export/csv' && req.method === 'GET') {
       const csv = this.storage.exportCsv();
       res.writeHead(200, {
@@ -1765,10 +1911,36 @@ export class DesktopAppCore {
     console.log(`Abriendo ventana de escritorio: ${url}...`);
 
     if (process.platform === 'win32') {
-      const edgeCmd = `start msedge --app="${url}" --window-size=1280,820`;
-      return exec(edgeCmd, (err) => {
-        if (err) exec(`start "" "${url}"`);
+      const programFiles = process.env['ProgramFiles'] || 'C:\\Program Files';
+      const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+      const localAppData = process.env.LOCALAPPDATA || '';
+      const browserCandidates = [
+        path.join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        path.join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        path.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        path.join(programFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        localAppData ? path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe') : ''
+      ].filter(Boolean);
+
+      const foundBrowser = browserCandidates.find((p) => {
+        try { return fs.existsSync(p); } catch { return false; }
       });
+
+      if (foundBrowser) {
+        try {
+          const child = spawn(foundBrowser, [`--app=${url}`, '--window-size=1280,820'], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: false
+          });
+          child.unref();
+          return child;
+        } catch {
+          // Continuar al navegador predeterminado
+        }
+      }
+
+      return exec(`start "" "${url}"`);
     } else if (process.platform === 'darwin') {
       return exec(`open -a "Google Chrome" --args --app="${url}" || open "${url}"`);
     } else {
@@ -1826,10 +1998,17 @@ export class DesktopAppCore {
   startAutoShutdownMonitor() {
     if (process.env.APP_AUTO_SHUTDOWN !== '1') return;
     const startedAt = Date.now();
+    // 15 minutos de inactividad real para evitar cierres por pestañas suspendidas en Edge/Chrome
+    const IDLE_SHUTDOWN_MS = 15 * 60 * 1000;
+    const NEVER_CONNECTED_MS = 5 * 60 * 1000;
     const timer = setInterval(() => {
+      if (this.indexingStatus.inProgress || this.localSemanticEngine?._indexingPromise) {
+        this.lastHeartbeat = Date.now();
+        return;
+      }
       const now = Date.now();
-      const timedOutAfterUse = this.hasSeenHeartbeat && (now - this.lastHeartbeat > 60000);
-      const timedOutNeverConnected = !this.hasSeenHeartbeat && (now - startedAt > 120000);
+      const timedOutAfterUse = this.hasSeenHeartbeat && (now - this.lastHeartbeat > IDLE_SHUTDOWN_MS);
+      const timedOutNeverConnected = !this.hasSeenHeartbeat && (now - startedAt > NEVER_CONNECTED_MS);
       if (timedOutAfterUse || timedOutNeverConnected) {
         clearInterval(timer);
         if (this.server) {
@@ -1838,10 +2017,48 @@ export class DesktopAppCore {
           process.exit(0);
         }
       }
-    }, 15000);
+    }, 30000);
     if (typeof timer.unref === 'function') {
       timer.unref();
     }
+  }
+
+  startAutoSyncMonitor() {
+    if (this.isTestMode) return;
+
+    // 1. Vigilar cambios en la carpeta de trabajo del agente en tiempo real (debounce 1.5s)
+    let watchTimer = null;
+    try {
+      this._workspaceWatcher = fs.watch(this.workspaceDir, { recursive: process.platform === 'win32' || process.platform === 'darwin' }, () => {
+        if (watchTimer) clearTimeout(watchTimer);
+        watchTimer = setTimeout(() => {
+          if (!this.indexingStatus.inProgress) {
+            this.reindexAll({ skipSystem: true });
+          }
+        }, 1500);
+        if (typeof watchTimer.unref === 'function') watchTimer.unref();
+      });
+      if (typeof this._workspaceWatcher.unref === 'function') {
+        this._workspaceWatcher.unref();
+      }
+      this._workspaceWatcher.on('error', () => { });
+    } catch {
+      // Ignorar si el sistema de archivos no soporta fs.watch recursivo
+    }
+
+    // 2. Sincronización periódica ligera en segundo plano (cada 90s) para nuevos archivos del PC y vectores IA Local
+    const syncTimer = setInterval(() => {
+      if (this.indexingStatus.inProgress) return;
+      try {
+        this.reindexAll({ syncSystem: false });
+      } catch {
+        // Ignorar errores transitorios
+      }
+    }, 90000);
+    if (typeof syncTimer.unref === 'function') {
+      syncTimer.unref();
+    }
+    this._autoSyncTimer = syncTimer;
   }
 
   launchDesktopWindow() {
@@ -1851,6 +2068,13 @@ export class DesktopAppCore {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  process.on('unhandledRejection', (err) => {
+    console.error('[Gestor Documental] Rechazo no controlado evitado:', err?.message || err);
+  });
+  process.on('uncaughtException', (err) => {
+    console.error('[Gestor Documental] Excepción no controlada evitada:', err?.message || err);
+  });
+
   const defaultPort = Number(process.env.APP_PORT || 47891);
   DesktopAppCore.probeExistingInstance(defaultPort).then(async (probe) => {
     if (probe.running && probe.sameBuild) {
@@ -1867,6 +2091,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const app = new DesktopAppCore(defaultPort);
     app.startServer().then(() => {
       app.startAutoShutdownMonitor();
+      app.startAutoSyncMonitor();
       app.launchDesktopWindow();
     });
   });

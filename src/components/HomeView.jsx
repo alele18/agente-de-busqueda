@@ -12,6 +12,7 @@ import {
   Cpu,
   AlertCircle,
   MoreHorizontal,
+  MapPin,
   X
 } from 'lucide-react';
 import { getFormatLabel } from '../utils/fileUpload';
@@ -257,6 +258,7 @@ export default function HomeView({
   const [selectedFolderTarget, setSelectedFolderTarget] = useState('');
   const [showAllCitations, setShowAllCitations] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState({});
+  const [visibleFolderPaths, setVisibleFolderPaths] = useState({});
 
   const [movingCite, setMovingCite] = useState(null);
   const [moveTargetMode, setMoveTargetMode] = useState('existing');
@@ -321,10 +323,13 @@ export default function HomeView({
     if (!resp) return { label: 'IA Local', isGemini: false, detail: 'Offline' };
     if (resp.usedGemini) {
       return {
-        label: 'API de Gemini',
+        label: resp.engineUsed === 'gemini-only' ? 'Solo Gemini' : 'API de Gemini',
         isGemini: true,
-        detail: resp.geminiModel ? `Modelo ${resp.geminiModel}` : 'Respaldo en la nube'
+        detail: resp.geminiModel ? `Modelo ${resp.geminiModel}` : 'Búsqueda en la nube'
       };
+    }
+    if (resp.engineUsed === 'none-enabled') {
+      return { label: 'IA desactivada', isGemini: false, detail: 'Activa IA Local o Gemini en Configuración' };
     }
     if (resp.engineUsed === 'local-folder') {
       return { label: 'IA Local', isGemini: false, detail: 'Búsqueda de carpeta' };
@@ -375,6 +380,7 @@ export default function HomeView({
     if (!canSearchCurrentFolder) return;
     setShowAllCitations(false);
     setExpandedFolders({});
+    setVisibleFolderPaths({});
     const effective = getEffectiveFolder();
     onSearchQuery(query.trim(), effective, scopeMode !== 'folder', 'auto');
   };
@@ -605,10 +611,11 @@ export default function HomeView({
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <span className={`gemini-tag ${activeEngineInfo.isGemini ? 'purple' : 'green'}`}>
-                  <Cpu size={13} />
-                  <span>{activeEngineInfo.label} · {activeEngineInfo.detail}</span>
-                </span>
+                <span
+                  className={`ai-engine-dot ${activeEngineInfo.isGemini ? 'gemini' : 'local'}`}
+                  title={`${activeEngineInfo.label} · ${activeEngineInfo.detail}`}
+                  aria-label={`${activeEngineInfo.label} · ${activeEngineInfo.detail}`}
+                />
                 {agentResponse.usedGemini ? (
                   <span
                     className="gemini-tag"
@@ -730,6 +737,7 @@ export default function HomeView({
               <div className="citations-grid-gemini" style={{ gridTemplateColumns: folderResultsList.length === 1 ? '1fr' : undefined }}>
                 {folderResultsList.map((folderItem) => {
                   const isExpanded = Boolean(expandedFolders[folderItem.id]);
+                  const isPathVisible = Boolean(visibleFolderPaths[folderItem.id]);
                   return (
                     <div key={folderItem.id} className="doc-item-gemini">
                       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -762,21 +770,15 @@ export default function HomeView({
                         </div>
                       </div>
 
-                      {folderItem.path && (
-                        <div className="citation-path" title={folderItem.path}>
-                          {folderItem.path}
-                        </div>
-                      )}
-
-                      <div className="citation-actions" style={{ flexWrap: 'wrap' }}>
+                      <div className="citation-actions citation-actions-single-row">
                         <button
                           type="button"
                           className="btn-primary"
-                          style={{ fontSize: '0.82rem', padding: '7px 14px', borderRadius: '999px' }}
+                          style={{ fontSize: '0.76rem', padding: '6px 11px', borderRadius: '999px', whiteSpace: 'nowrap', flexShrink: 0 }}
                           onClick={() => onOpenFile(folderItem.path)}
                           title="Abrir esta carpeta en el Explorador de Windows"
                         >
-                          <FolderOpen size={14} />
+                          <FolderOpen size={13} />
                           <span>Abrir carpeta</span>
                         </button>
 
@@ -784,11 +786,24 @@ export default function HomeView({
                           <button
                             type="button"
                             className="btn-soft"
-                            style={{ fontSize: '0.82rem', padding: '7px 14px', borderRadius: '999px' }}
+                            style={{ fontSize: '0.76rem', padding: '6px 11px', borderRadius: '999px', whiteSpace: 'nowrap', flexShrink: 0 }}
                             onClick={() => setExpandedFolders(prev => ({ ...prev, [folderItem.id]: !prev[folderItem.id] }))}
                           >
-                            <Eye size={14} />
-                            <span>{isExpanded ? 'Ocultar archivos' : `Ver archivos (${folderItem.fileCount})`}</span>
+                            <Eye size={13} />
+                            <span>{isExpanded ? 'Ocultar' : `Ver archivos (${folderItem.fileCount})`}</span>
+                          </button>
+                        )}
+
+                        {folderItem.path && (
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            style={{ fontSize: '0.76rem', padding: '6px 11px', borderRadius: '999px', whiteSpace: 'nowrap', flexShrink: 0 }}
+                            onClick={() => setVisibleFolderPaths(prev => ({ ...prev, [folderItem.id]: !prev[folderItem.id] }))}
+                            title={isPathVisible ? 'Ocultar ubicación en disco' : 'Mostrar ubicación completa en el PC'}
+                          >
+                            <MapPin size={13} />
+                            <span>{isPathVisible ? 'Ocultar ruta' : 'Ver ruta'}</span>
                           </button>
                         )}
 
@@ -796,14 +811,20 @@ export default function HomeView({
                           <button
                             type="button"
                             className="btn-secondary"
-                            style={{ fontSize: '0.82rem', padding: '7px 14px', borderRadius: '999px' }}
+                            style={{ fontSize: '0.76rem', padding: '6px 11px', borderRadius: '999px', whiteSpace: 'nowrap', flexShrink: 0 }}
                             onClick={onGoToExplorer}
                           >
-                            <Folder size={14} />
-                            <span>Ver en Explorador</span>
+                            <Folder size={13} />
+                            <span>Explorador</span>
                           </button>
                         )}
                       </div>
+
+                      {folderItem.path && isPathVisible && (
+                        <div className="citation-path" title={folderItem.path}>
+                          {folderItem.path}
+                        </div>
+                      )}
 
                       {isExpanded && folderItem.files && folderItem.files.length > 0 && (
                         <div style={{
@@ -932,48 +953,48 @@ export default function HomeView({
                           </div>
                         </div>
 
-                        <div className="citation-actions" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                        <div className="citation-actions citation-actions-single-row">
                           <button
                             className="btn-primary"
-                            style={{ fontSize: '0.78rem', padding: '6px 12px', borderRadius: '999px' }}
+                            style={{ fontSize: '0.74rem', padding: '6px 10px', borderRadius: '999px', whiteSpace: 'nowrap', flexShrink: 0 }}
                             onClick={() => onOpenFile(cite.localPath)}
                             title="Abrir documento con la aplicación predeterminada"
                           >
-                            <ExternalLink size={13} />
-                            <span>Ver documento</span>
+                            <ExternalLink size={12} />
+                            <span>Ver doc</span>
                           </button>
 
                           <button
                             className="btn-secondary"
-                            style={{ fontSize: '0.78rem', padding: '6px 11px', borderRadius: '999px' }}
+                            style={{ fontSize: '0.74rem', padding: '6px 10px', borderRadius: '999px', whiteSpace: 'nowrap', flexShrink: 0 }}
                             onClick={() => onRevealFolder(cite.localPath)}
                             title="Abrir la carpeta en el Explorador de Archivos"
                           >
-                            <FolderOpen size={13} />
-                            <span>Abrir carpeta</span>
+                            <FolderOpen size={12} />
+                            <span>Carpeta</span>
                           </button>
 
                           {onMoveDocument && (
                             <button
                               className="btn-secondary"
-                              style={{ fontSize: '0.78rem', padding: '6px 11px', borderRadius: '999px' }}
+                              style={{ fontSize: '0.74rem', padding: '6px 10px', borderRadius: '999px', whiteSpace: 'nowrap', flexShrink: 0 }}
                               onClick={() => openMoveModal(cite)}
                               title="Mover este documento a otra carpeta"
                             >
-                              <ArrowRightLeft size={13} />
-                              <span>Mover de carpeta</span>
+                              <ArrowRightLeft size={12} />
+                              <span>Mover</span>
                             </button>
                           )}
 
                           <button
                             type="button"
                             className="btn-soft"
-                            style={{ fontSize: '0.78rem', padding: '6px 10px', borderRadius: '999px', marginLeft: 'auto' }}
+                            style={{ fontSize: '0.74rem', padding: '6px 9px', borderRadius: '999px', marginLeft: 'auto', flexShrink: 0 }}
                             onClick={() => handleOpenSummaryModal(cite)}
                             title="Ver resumen del documento generado por IA"
                             aria-label="Ver resumen del documento generado por IA"
                           >
-                            <MoreHorizontal size={15} />
+                            <MoreHorizontal size={14} />
                           </button>
                         </div>
                       </div>

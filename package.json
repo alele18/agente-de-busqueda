@@ -5,6 +5,7 @@
   "description": "Sistema de Gestion Documental Personal y Academico con Agente IA",
   "main": "server/desktop-main.js",
   "scripts": {
+    "postinstall": "node scripts/patch-onnx-fallback.js",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",

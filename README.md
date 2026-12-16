@@ -1,80 +1,91 @@
 # Sistema de Gestión Documental con Agente IA
 
-> **Aplicación de Escritorio Standalone (React + Node.js)** orientada a la organización, indexación y consulta documental híbrida (IA Local offline + respaldo opcional con Gemini API).
-> **Diseño:** Estilo Apple en **azul oscuro institucional**, con selector de **Modo Claro** y **Modo Oscuro**.
+> **Aplicación de Escritorio Standalone para Windows (React + Node.js + C# .NET)** orientada a la organización, indexación automática y consulta documental híbrida (**IA Local siempre activa offline** + respaldo opcional con **Gemini API**).  
+> **Diseño:** Interfaz limpia estilo Apple en modo claro y **modo oscuro gris neutro** (inspirado en Gemini/Antigravity).
 
 ---
 
-## Descargar Instaladores (Windows)
+## Ejecutables Listos para Cualquier Laptop (Windows)
 
-No necesitas instalar Node.js ni dependencias técnicas en el equipo destino:
+No necesitas instalar Node.js, VC++ Redistributable ni dependencias técnicas en el equipo destino:
 
-1. **Instalador completo de Windows (`.exe` · 66.2 MB)**  
-   [Descargar `Gestor_Documental_IA_Setup.exe`](https://github.com/alele18/agente-de-busqueda/raw/main/release/Gestor_Documental_IA_Setup.exe)
-   * Doble clic para instalar en `%LOCALAPPDATA%\Programs\GestorDocumentalIA` (sin permisos de administrador).
+1. **Ejecutable directo de un solo archivo (`.exe` · ~58.8 MB)**  
+   [`release/Gestor_Documental_IA.exe`](./release/Gestor_Documental_IA.exe)
+   * Doble clic y funciona directamente sin instalar nada ni mostrar consola.
+   * Incluye runtime Node.js, IA local con fallback WASM universal y persistencia automática.
+
+2. **Instalador completo de Windows (`.exe` · ~58.8 MB)**  
+   [`release/Gestor_Documental_IA_Setup.exe`](./release/Gestor_Documental_IA_Setup.exe)
+   * Instala en `%LOCALAPPDATA%\Programs\GestorDocumentalIA` sin permisos de administrador.
    * Guarda tus carpetas y documentos en `Documentos\GestorDocumentalIA`.
-   * Crea accesos directos en **Escritorio** y **Menú Inicio**, además de entrada de desinstalación en Windows.
+   * Crea accesos directos en **Escritorio** y **Menú Inicio**, además de desinstalador en Windows.
 
-2. **Versión Portable / USB (`.zip` · 66.4 MB)**  
-   [Descargar `Gestor_Documental_IA_Portable.zip`](https://github.com/alele18/agente-de-busqueda/raw/main/release/Gestor_Documental_IA_Portable.zip)
-   * Descomprime en cualquier carpeta o memoria USB y abre `Iniciar_Portable.vbs` (o `Iniciar_Portable.bat`).
+3. **Versión Portable / USB (`.zip` · ~59.0 MB)**  
+   [`release/Gestor_Documental_IA_Portable.zip`](./release/Gestor_Documental_IA_Portable.zip)
+   * Descomprime en cualquier carpeta o memoria USB y ejecuta `Gestor_Documental_IA.exe`.
 
 ---
 
 ## 1. Características Principales
 
-1. **Búsqueda Inteligente Híbrida (Prioridad Local + Respaldo Gemini):**
-   * **Capa 1 — IA Local (Offline, 0 tokens):** índice léxico BM25 + embeddings semánticos locales (`Xenova/multilingual-e5-small`). Detecta carpetas solicitadas (mostrando tarjeta de carpeta con sus archivos) y formatos específicos (`.docx`, `.pdf`, `.xlsx`, etc.).
-   * **Capa 2 — Respaldo Gemini API (Opcional):** solo se consulta si el motor local no obtiene resultados suficientes; incluye registro exacto de tokens por búsqueda y acumulado diario.
-   * **Resúmenes bajo demanda (`⋯`):** generados 100% localmente offline (`0 tokens`).
-   * **Vistas previas rápidas:** tarjetas con vista previa del documento y visor modal ampliado.
+1. **Búsqueda Rápida e Híbrida (IA Local Siempre Activa + Respaldo Gemini):**
+   * **IA Local (siempre activa, 100% offline, 0 tokens):** índice invertido BM25 optimizado (~3 ms en >3.000 documentos) + embeddings semánticos locales (`Xenova/multilingual-e5-small` con soporte automático WASM). Indicador discreto de **punto verde**.
+   * **Respaldo Gemini API (opcional):** solo se consulta si la búsqueda local no encuentra coincidencias suficientes; incluye telemetría exacta de tokens e indicador de **punto morado**.
+   * **Resúmenes bajo demanda (`⋯`):** generados 100% localmente offline (`0 tokens`), incluso para documentos grandes (`.docx` hasta 45 MB).
+   * **Tarjetas limpias y apertura directa:** botones en una sola fila (`Ver doc`, `Carpeta`, `Mover`, `⋯`), vista previa ampliable y botón `Ver ruta / Ocultar ruta` en resultados de carpetas.
 
-2. **Gestión Dinámica de Carpetas Reales:**
-   * **Crear Carpetas**, **Subir Carpetas Completas** y **Subir/Mover Documentos** en la PC directamente desde el Explorador.
-   * **Búsqueda en tu PC:** indexa automáticamente tus carpetas de usuario o ubicaciones personalizadas.
+2. **Gestión de Carpetas Reales y Sincronización Automática:**
+   * Crea carpetas, sube archivos o carpetas completas desde la PC y agrégalos a carpetas nuevas o existentes.
+   * **Sincronización automática:** detecta cambios en segundo plano y al enfocar la ventana, sin botones manuales de actualización.
 
-3. **Bandeja de Entrada (Inbox) y Sugerencias IA:**
-   * Los archivos sin clasificar reciben sugerencias de carpeta y nombre basadas en el contenido de tus documentos existentes.
+3. **Bandeja de Entrada (Inbox) con Sugerencias IA:**
+   * Los archivos sin clasificar reciben sugerencias de carpeta y nombre estandarizado basadas en el contenido real de tus carpetas.
 
-4. **Configuración Estilo Apple, Modo Oscuro y Respaldo `.zip`:**
-   * Selector **Modo Claro / Modo Oscuro** persistente.
-   * **Crear respaldo comprimido (`.zip`):** empaqueta todos tus documentos organizados, Inbox e historial completo de movimientos (`audit_log.json`, CSV y manifiesto).
-   * **Deshacer (Undo):** revierte movimientos recientes de forma segura.
+4. **Respaldo Completo `.zip` v2 y Migración entre Laptops:**
+   * Exporta una copia fiel de todo el sistema: carpetas (incluso vacías), documentos, Inbox, historial (`audit_log.json`), configuración, cachés, vectores y verificación de integridad **SHA-256**.
+   * **Restaurar (`.zip`):** permite recuperar o migrar el sistema completo a otra computadora en un clic.
+   * **Deshacer (`Undo`):** revierte movimientos recientes de forma atómica desde el historial de auditoría.
 
 ---
 
-## 2. Cómo Compilar o Ejecutar desde Código Fuente
+## 2. Compilar o Ejecutar desde Código Fuente
 
 ```bash
-# Instalar dependencias
+# Instalar dependencias y aplicar parche WASM universal
 npm install
 
-# Ejecutar las 7 suites de pruebas
+# Ejecutar las 8 suites de pruebas
 npm test
+
+# Compilar interfaz web en dist/
+npm run build
 
 # Iniciar aplicación de escritorio
 npm start
 
-# Generar instalador .exe y paquete portable .zip en release/
+# Generar los 3 entregables (.exe directo, Setup .exe y Portable .zip) en release/
 npm run build:installer
 ```
 
-También puedes iniciar en Windows haciendo doble clic en [`Iniciar_Gestor_Documental.bat`](./Iniciar_Gestor_Documental.bat).
+También puedes iniciar en Windows en modo desarrollo haciendo doble clic en [`Iniciar_Gestor_Documental.bat`](./Iniciar_Gestor_Documental.bat).
 
 ---
 
-## 3. Pruebas Automatizadas
+## 3. Pruebas Automatizadas (8 suites)
 
-Se ejecutan **7 suites** en `npm test`:
-* `ai_agent.test.js`: Sugerencias de clasificación, detección de carpetas/formatos y citas.
+Se ejecutan **8 suites** mediante `npm test` ([`test/run-all.js`](./test/run-all.js)):
+* `ai_agent.test.js`: Sugerencias de clasificación, detección de carpetas/formatos y citas obligatorias.
 * `e2e_integration.test.js`: Ciclo completo de carpetas, Inbox, búsqueda, tema claro/oscuro y respaldo `.zip`.
 * `extractor_and_duplicates.test.js`: Extracción de texto (`.pdf`, `.docx`, `.doc`, `.xlsx`, etc.) y duplicados SHA-256.
-* `hybrid_ai_fallback.test.js`: Prioridad local vs escalado a Gemini, telemetría de tokens y resúmenes offline.
+* `folder_management.test.js`: Creación, renombrado, eliminación segura y carga de carpetas/archivos desde PC.
+* `hybrid_ai_fallback.test.js`: IA Local siempre activa vs escalado opcional a Gemini, telemetría de tokens y resúmenes offline.
 * `safe_fs_audit.test.js`: Movimientos seguros y reversión mediante audit log.
-* `search_hybrid.test.js`: Búsqueda léxica BM25 y calibración semántica.
-* `storage.test.js`: Persistencia, exportación CSV y respaldo comprimido `.zip`.
+* `search_hybrid.test.js`: Índice invertido BM25 y calibración semántica.
+* `storage.test.js`: Persistencia JSON, exportación CSV y ciclo completo de respaldo/restauración `.zip` v2 con SHA-256.
 
 ---
 
-## 4. Documentación de Procesos
-* [`DIAGRAMA_DE_PROCESOS.md`](./DIAGRAMA_DE_PROCESOS.md)
+## 4. Documentación Completa
+
+* **Especificación técnica detallada y referencia de API:** [`especificaci_n_del_sistema_de_gesti_n_documental_con_agente_ia.md`](./especificaci_n_del_sistema_de_gesti_n_documental_con_agente_ia.md)
+* **Diagrama de procesos y flujos del sistema:** [`DIAGRAMA_DE_PROCESOS.md`](./DIAGRAMA_DE_PROCESOS.md)

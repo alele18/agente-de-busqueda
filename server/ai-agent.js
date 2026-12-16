@@ -140,8 +140,11 @@ export class AiAgentAssistant {
     const normQuery = HybridSearchEngine.normalizeText(clean).replace(/\s+/g, ' ').trim();
 
     const folderDisplayByNorm = new Map();
+    const seenRawFolderNames = new Set();
     const registerFolder = (name) => {
-      const trimmed = (name || '').trim();
+      if (!name || seenRawFolderNames.has(name)) return;
+      seenRawFolderNames.add(name);
+      const trimmed = String(name).trim();
       if (!trimmed) return;
       const lower = trimmed.toLowerCase();
       if (lower === 'bandeja de entrada' || lower === 'sin carpeta' || lower === 'sin clasificar' || lower === 'general') {
@@ -575,9 +578,11 @@ export class AiAgentAssistant {
       };
     };
 
+    const localAiEnabled = localSemanticEnabled !== false;
+
     // Caso A1: El usuario pidió directamente una carpeta (ej. "carpeta alejandra", "carpeta prueba")
     // -> Mostrar la(s) carpeta(s) encontrada(s) primero, con opción de abrirla o ver su contenido
-    if (detectedFolder && !detectedFolder.hasTopicTerms && !detectedFolder.wantsFilesList && !detectedFormat) {
+    if (localAiEnabled && detectedFolder && !detectedFolder.hasTopicTerms && !detectedFolder.wantsFilesList && !detectedFormat) {
       const folderResults = AiAgentAssistant.buildFolderResults(
         detectedFolder.normName,
         detectedFolder.displayName,
@@ -607,7 +612,7 @@ export class AiAgentAssistant {
     }
 
     // Caso A2: El usuario pidió explícitamente listar los archivos o un formato dentro de una carpeta (ej. "archivos de carpeta alejandra", "pdf en carpeta prueba")
-    if (detectedFolder && !detectedFolder.hasTopicTerms) {
+    if (localAiEnabled && detectedFolder && !detectedFolder.hasTopicTerms) {
       const folderDocsMatchingFormat = activeExtensions
         ? folderScopedDocs.filter(d => activeExtensions.includes(getDocExt(d)))
         : folderScopedDocs;
@@ -673,19 +678,22 @@ export class AiAgentAssistant {
       ? (detectedFolder.remainingQuery || (detectedFormat ? topicQuery : cleanQuery))
       : (detectedFormat ? topicQuery : cleanQuery);
 
-    // 1. Capa local léxica/literal (filtrada por formato/carpeta si aplica)
-    let lexicalResults = searchEngine.search(effectiveQuery, 50, 0.5, {
-      folder,
-      includeInbox,
-      extensions: activeExtensions
-    });
-    if (basePoolIds) {
-      lexicalResults = lexicalResults.filter(r => basePoolIds.has(r.document?.id || r.document?.path));
+    // 1. Capa local léxica/literal (solo si la IA Local está activada)
+    let lexicalResults = [];
+    if (localAiEnabled) {
+      lexicalResults = searchEngine.search(effectiveQuery, 50, 0.5, {
+        folder,
+        includeInbox,
+        extensions: activeExtensions
+      });
+      if (basePoolIds) {
+        lexicalResults = lexicalResults.filter(r => basePoolIds.has(r.document?.id || r.document?.path));
+      }
     }
 
     // Si se restringió a un formato (ej. Word), calcular cuántas coincidencias habría en otros formatos para consultarle al usuario
     let otherFormatsCount = 0;
-    if (detectedFormat) {
+    if (localAiEnabled && detectedFormat) {
       const otherExtDocs = baseSearchPool.filter(d => !detectedFormat.extensions.includes(getDocExt(d)));
       if (otherExtDocs.length > 0) {
         let allLex = searchEngine.search(effectiveQuery, 50, 0.5, { folder, includeInbox });
@@ -696,9 +704,18 @@ export class AiAgentAssistant {
       }
     }
 
-    // 2. Capa local neuronal (multilingual-e5-small) si está habilitada
+    // 2. Capa local neuronal (multilingual-e5-small): solo se ejecuta si la búsqueda léxica no encontró ya una coincidencia fuerte
+    const topLex = lexicalResults[0];
+    const hasStrongLexicalMatch = Boolean(
+      topLex &&
+      (
+        (topLex.score >= 0.68 && (topLex.matchedTermsRatio || 0) >= 0.75) ||
+        (topLex.metaMatch && topLex.score >= 0.55)
+      )
+    );
+
     let semanticResults = [];
-    if (localSemanticEngine && localSemanticEnabled && targetDocs.length > 0) {
+    if (localAiEnabled && !hasStrongLexicalMatch && localSemanticEngine && targetDocs.length > 0) {
       try {
         semanticResults = await localSemanticEngine.search(effectiveQuery, targetDocs, 30, {
           folder: detectedFolder ? 'all' : folder,
@@ -711,7 +728,9 @@ export class AiAgentAssistant {
       }
     }
 
-    const mergedLocal = AiAgentAssistant.mergeLocalResults(lexicalResults, semanticResults);
+    const mergedLocal = localAiEnabled
+      ? AiAgentAssistant.mergeLocalResults(lexicalResults, semanticResults)
+      : [];
 
     // Si el usuario indicó un formato (ej. Word), priorizar .docx > .doc > .odt/.rtf
     if (detectedFormat && mergedLocal.length > 0) {
@@ -744,7 +763,9 @@ export class AiAgentAssistant {
     }
 
     const meaningfulTermsCount = HybridSearchEngine.tokenize(effectiveQuery).length;
-    const escalation = AiAgentAssistant.evaluateGeminiEscalation(mergedLocal, localMinConfidence, { meaningfulTermsCount });
+    const escalation = localAiEnabled
+      ? AiAgentAssistant.evaluateGeminiEscalation(mergedLocal, localMinConfidence, { meaningfulTermsCount })
+      : { shouldEscalate: true, reason: 'local_ai_disabled' };
 
     const formatCitations = (items) => items.map(res => {
       const doc = res.document;
@@ -809,8 +830,9 @@ export class AiAgentAssistant {
       };
     }
 
-    // 3. Escalado automático a Gemini API SOLO porque el motor local no trajo resultados suficientes
+    // 3. Consulta a Gemini API (modo solo Gemini si la IA Local está apagada, o respaldo automático si la local no bastó)
     const cleanGeminiKey = (geminiApiKey || '').trim();
+    const geminiEngineTag = localAiEnabled ? 'gemini-fallback' : 'gemini-only';
     if (geminiClient && geminiFallbackEnabled && cleanGeminiKey && targetDocs.length > 0) {
       try {
         const geminiRes = await geminiClient.searchAndSynthesize(
@@ -828,7 +850,7 @@ export class AiAgentAssistant {
             citations: geminiRes.citations,
             totalFound: geminiRes.citations.length,
             usedGemini: true,
-            engineUsed: 'gemini-fallback',
+            engineUsed: geminiEngineTag,
             geminiModel: geminiRes.modelUsed,
             escalationReason: escalation.reason,
             formatClarification: buildFormatClarification(geminiRes.citations.length, otherFormatsCount),
@@ -844,7 +866,7 @@ export class AiAgentAssistant {
             citations: weakCitations,
             totalFound: weakCitations.length,
             usedGemini: true,
-            engineUsed: 'gemini-fallback',
+            engineUsed: geminiEngineTag,
             geminiModel: geminiRes?.modelUsed,
             escalationReason: escalation.reason,
             formatClarification: buildFormatClarification(weakCitations.length, otherFormatsCount),
@@ -854,11 +876,11 @@ export class AiAgentAssistant {
 
         return {
           query: cleanQuery,
-          synthesis: geminiRes?.synthesis || `Ni el modelo local ni Gemini API encontraron documentos${useOnlyDetectedFormat ? ` en formato **${detectedFormat.label}**` : ''} que coincidan con **"${cleanQuery}"**.`,
+          synthesis: geminiRes?.synthesis || `Gemini API no encontró documentos${useOnlyDetectedFormat ? ` en formato **${detectedFormat.label}**` : ''} que coincidan con **"${cleanQuery}"**.`,
           citations: [],
           totalFound: 0,
           usedGemini: true,
-          engineUsed: 'gemini-fallback',
+          engineUsed: geminiEngineTag,
           geminiModel: geminiRes?.modelUsed,
           escalationReason: escalation.reason,
           formatClarification: buildFormatClarification(0, otherFormatsCount),
@@ -882,16 +904,36 @@ export class AiAgentAssistant {
 
         return {
           query: cleanQuery,
-          synthesis: `No se encontraron coincidencias${useOnlyDetectedFormat ? ` en archivos **${detectedFormat.label}**` : ''} en el modelo local y falló la consulta de respaldo en Gemini API (${err.message}).`,
+          synthesis: localAiEnabled
+            ? `No se encontraron coincidencias${useOnlyDetectedFormat ? ` en archivos **${detectedFormat.label}**` : ''} en el modelo local y falló la consulta de respaldo en Gemini API (${err.message}).`
+            : `La IA Local está desactivada y falló la consulta directa a Gemini API (${err.message}).`,
           citations: [],
           totalFound: 0,
-          usedGemini: false,
-          engineUsed: 'local-only',
+          usedGemini: !localAiEnabled,
+          engineUsed: localAiEnabled ? 'local-only' : 'gemini-only',
           geminiError: err.message,
           formatClarification: buildFormatClarification(0, otherFormatsCount),
           tokenUsage: zeroTokenUsage
         };
       }
+    }
+
+    if (!localAiEnabled) {
+      return {
+        query: cleanQuery,
+        synthesis: !geminiFallbackEnabled
+          ? 'Tanto la **IA Local** como **Gemini API** están desactivadas. Activa al menos uno de los dos motores en **Configuración**.'
+          : (!cleanGeminiKey
+            ? 'La **IA Local** está desactivada y aún no has ingresado tu **GEMINI_API_KEY**. Configura tu clave en **Configuración → Motor de IA Híbrida** o vuelve a encender la IA Local.'
+            : 'La **IA Local** está desactivada y no hay documentos disponibles en el ámbito seleccionado para consultar con Gemini.'),
+        citations: [],
+        totalFound: 0,
+        usedGemini: false,
+        engineUsed: 'none-enabled',
+        escalationReason: 'local_ai_disabled',
+        formatClarification: null,
+        tokenUsage: zeroTokenUsage
+      };
     }
 
     // Si no hay API key de Gemini configurada y el motor local tuvo resultados débiles o nulos

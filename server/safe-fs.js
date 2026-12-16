@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { exec } from 'child_process';
+import { exec, spawn } from 'child_process';
 
 export class SafeFileSystem {
   constructor(storageManager) {
@@ -133,9 +133,19 @@ export class SafeFileSystem {
 
     const resolved = path.resolve(filePath);
     if (process.platform === 'win32') {
-      exec(`start "" "${resolved}"`, (err) => {
-        if (err) console.error('Error opening file on Windows:', err);
-      });
+      try {
+        const child = spawn('explorer.exe', [resolved], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true
+        });
+        child.unref();
+        return;
+      } catch {
+        exec(`start "" "${resolved}"`, (err) => {
+          if (err) console.error('Error opening file on Windows:', err);
+        });
+      }
     } else if (process.platform === 'darwin') {
       exec(`open "${resolved}"`);
     } else {
@@ -153,9 +163,19 @@ export class SafeFileSystem {
 
     const resolved = path.resolve(filePath);
     if (process.platform === 'win32') {
-      exec(`explorer.exe /select,"${resolved}"`, (err) => {
-        if (err) console.error('Error revealing in Explorer:', err);
-      });
+      try {
+        const child = spawn('explorer.exe', [`/select,${resolved}`], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true
+        });
+        child.unref();
+        return;
+      } catch {
+        exec(`explorer.exe /select,"${resolved}"`, (err) => {
+          if (err) console.error('Error revealing in Explorer:', err);
+        });
+      }
     } else if (process.platform === 'darwin') {
       exec(`open -R "${resolved}"`);
     } else {

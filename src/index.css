@@ -56,49 +56,50 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg-main: #0b1120;
-  --bg-surface: #131d33;
-  --bg-subtle: #10182b;
-  --bg-muted: #182440;
-  --bg-hover: #1e2d4d;
-  --bg-inset: #1f2e4f;
-  --navbar-bg: rgba(15, 23, 42, 0.84);
+  /* Modo Oscuro Neutro Gris Carbón estilo Antigravity / Gemini */
+  --bg-main: #131314;
+  --bg-surface: #1e1f20;
+  --bg-subtle: #18191a;
+  --bg-muted: #262729;
+  --bg-hover: #2d2e30;
+  --bg-inset: #333537;
+  --navbar-bg: rgba(19, 19, 20, 0.88);
 
   --primary-blue: #23386d;
   --primary-deep: #1d3770;
   --primary-hover: #2c498f;
-  --primary-accent: #4c8cd1;
+  --primary-accent: #8ab4f8;
 
-  --primary-gradient: linear-gradient(135deg, #23386d 0%, #294689 58%, #3372b7 100%);
-  --primary-gradient-hover: linear-gradient(135deg, #2b4585 0%, #3255a3 58%, #3e83cf 100%);
+  --primary-gradient: linear-gradient(135deg, #243b73 0%, #2c4b8e 58%, #3b6fc2 100%);
+  --primary-gradient-hover: linear-gradient(135deg, #2d498c 0%, #365ca8 58%, #4780d6 100%);
 
-  --soft-blue: rgba(51, 114, 183, 0.22);
-  --soft-blue-hover: rgba(51, 114, 183, 0.34);
-  --border-blue: rgba(147, 197, 253, 0.26);
-  --accent-text: #93c5fd;
+  --soft-blue: rgba(138, 180, 248, 0.14);
+  --soft-blue-hover: rgba(138, 180, 248, 0.22);
+  --border-blue: rgba(138, 180, 248, 0.28);
+  --accent-text: #a8c7fa;
 
-  --text-main: #f5f5f7;
-  --text-muted: #b4c2d9;
-  --text-light: #8998b3;
+  --text-main: #e3e3e3;
+  --text-muted: #b8bcc0;
+  --text-light: #8e918f;
 
-  --border-light: rgba(148, 163, 184, 0.2);
-  --border-subtle: rgba(148, 163, 184, 0.14);
-  --border-focus: #4c8cd1;
+  --border-light: rgba(255, 255, 255, 0.11);
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-focus: #8ab4f8;
 
-  --shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 20px 44px -12px rgba(0, 0, 0, 0.58);
-  --shadow-btn: 0 8px 20px -4px rgba(8, 15, 34, 0.72), 0 2px 8px rgba(51, 114, 183, 0.32);
-  --shadow-btn-hover: 0 12px 26px -4px rgba(8, 15, 34, 0.85), 0 4px 12px rgba(76, 140, 209, 0.42);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.36);
+  --shadow-md: 0 18px 40px -12px rgba(0, 0, 0, 0.62);
+  --shadow-btn: 0 6px 16px -4px rgba(0, 0, 0, 0.65), 0 2px 6px rgba(59, 111, 194, 0.25);
+  --shadow-btn-hover: 0 10px 22px -4px rgba(0, 0, 0, 0.78), 0 4px 10px rgba(138, 180, 248, 0.32);
 
-  --danger-bg: rgba(185, 28, 28, 0.2);
-  --danger-border: rgba(248, 113, 113, 0.35);
-  --danger-text: #fca5a5;
-  --success-bg: rgba(16, 185, 129, 0.16);
-  --success-border: rgba(52, 211, 153, 0.3);
-  --success-text: #6ee7b7;
-  --amber-bg: rgba(217, 119, 6, 0.2);
-  --amber-border: rgba(251, 191, 36, 0.32);
-  --amber-text: #fcd34d;
+  --danger-bg: rgba(242, 139, 130, 0.14);
+  --danger-border: rgba(242, 139, 130, 0.32);
+  --danger-text: #f28b82;
+  --success-bg: rgba(129, 201, 149, 0.14);
+  --success-border: rgba(129, 201, 149, 0.3);
+  --success-text: #81c995;
+  --amber-bg: rgba(253, 214, 99, 0.14);
+  --amber-border: rgba(253, 214, 99, 0.3);
+  --amber-text: #fdd663;
 }
 
 * {
@@ -870,6 +871,38 @@ code {
   color: var(--text-muted);
 }
 
+.ai-engine-dot {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  cursor: help;
+}
+
+.ai-engine-dot.local {
+  background: #10b981;
+  box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.22);
+}
+
+.ai-engine-dot.gemini {
+  background: #8b5cf6;
+  box-shadow: 0 0 0 4px rgba(139, 92, 246, 0.24);
+}
+
+.citation-actions-single-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.citation-actions-single-row::-webkit-scrollbar {
+  display: none;
+}
+
 .gemini-clarification-bar {
   margin-bottom: 1.15rem;
   padding: 0.85rem 1rem;
@@ -1004,10 +1037,66 @@ code {
   background: var(--bg-surface);
   border: 1px solid var(--border-light);
   border-radius: 18px;
-  overflow: hidden;
+  overflow: visible;
   box-shadow: var(--shadow-sm);
   min-width: 0;
   max-width: 100%;
+}
+
+/* Tooltip limpio al pasar el cursor o enfocar (sin saturar la vista con párrafos) */
+.info-hint {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: var(--text-light);
+  background: transparent;
+  cursor: help;
+  flex-shrink: 0;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.info-hint:hover,
+.info-hint:focus-visible {
+  color: var(--accent-text);
+  background: var(--soft-blue);
+  outline: none;
+}
+
+.info-hint-bubble {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 9px);
+  transform: translateX(-50%) translateY(4px);
+  width: max-content;
+  max-width: 290px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: var(--bg-surface);
+  color: var(--text-main);
+  border: 1px solid var(--border-light);
+  box-shadow: var(--shadow-md);
+  font-size: 0.77rem;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  z-index: 40;
+  transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s ease;
+}
+
+.info-hint:hover .info-hint-bubble,
+.info-hint:focus-visible .info-hint-bubble,
+.info-hint.open .info-hint-bubble {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
 }
 
 .apple-row {

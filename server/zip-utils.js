@@ -133,3 +133,98 @@ export function writeZipArchive(targetZipPath, entries = []) {
     fs.closeSync(fd);
   }
 }
+
+/**
+ * Reads a standard UTF-8 ZIP archive (Store method 0 or Deflate method 8)
+ * from a Buffer or file path, verifying CRC-32 for every entry.
+ * Returns Array<{ name: string, data: Buffer, isDirectory: boolean }>
+ */
+export function readZipArchive(zipInput) {
+  const buf = Buffer.isBuffer(zipInput) ? zipInput : fs.readFileSync(zipInput);
+  if (!buf || buf.length < 22) {
+    throw new Error('Archivo ZIP inválido o demasiado pequeño.');
+  }
+
+  // Locate End of Central Directory (EOCD) signature 0x06054B50 from end
+  const minOffset = Math.max(0, buf.length - 65557);
+  let eocdOffset = -1;
+  for (let i = buf.length - 22; i >= minOffset; i--) {
+    if (buf.readUInt32LE(i) === 0x06054B50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error('No se encontró la cabecera ZIP (EOCD). Asegúrate de seleccionar un archivo .zip válido.');
+  }
+
+  const totalEntries = buf.readUInt16LE(eocdOffset + 10);
+  const cdSize = buf.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16);
+
+  if (cdOffset + cdSize > buf.length) {
+    throw new Error('El directorio central del archivo ZIP está truncado o corrupto.');
+  }
+
+  const entries = [];
+  let cursor = cdOffset;
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (cursor + 46 > buf.length || buf.readUInt32LE(cursor) !== 0x02014B50) {
+      throw new Error('Entrada corrupta en el directorio central del ZIP.');
+    }
+
+    const method = buf.readUInt16LE(cursor + 10);
+    const expectedCrc = buf.readUInt32LE(cursor + 16);
+    const compSize = buf.readUInt32LE(cursor + 20);
+    const rawSize = buf.readUInt32LE(cursor + 24);
+    const nameLen = buf.readUInt16LE(cursor + 28);
+    const extraLen = buf.readUInt16LE(cursor + 30);
+    const commentLen = buf.readUInt16LE(cursor + 32);
+    const localHeaderOffset = buf.readUInt32LE(cursor + 42);
+
+    const name = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+    cursor += 46 + nameLen + extraLen + commentLen;
+
+    const isDirectory = name.endsWith('/');
+    if (isDirectory) {
+      entries.push({ name, data: Buffer.alloc(0), isDirectory: true });
+      continue;
+    }
+
+    if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 0x04034B50) {
+      throw new Error(`Cabecera local inválida para "${name}".`);
+    }
+
+    const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compSize;
+
+    if (dataEnd > buf.length) {
+      throw new Error(`Datos truncados para "${name}".`);
+    }
+
+    const compSlice = buf.subarray(dataStart, dataEnd);
+    let data;
+    if (method === 0) {
+      data = Buffer.from(compSlice);
+    } else if (method === 8) {
+      data = zlib.inflateRawSync(compSlice);
+    } else {
+      throw new Error(`Método de compresión ZIP no soportado (${method}) en "${name}".`);
+    }
+
+    if (data.length !== rawSize) {
+      throw new Error(`Tamaño inconsistente al descomprimir "${name}".`);
+    }
+    const actualCrc = crc32(data);
+    if (actualCrc !== expectedCrc) {
+      throw new Error(`Checksum CRC-32 inválido en "${name}" (archivo dañado).`);
+    }
+
+    entries.push({ name, data, isDirectory: false });
+  }
+
+  return entries;
+}

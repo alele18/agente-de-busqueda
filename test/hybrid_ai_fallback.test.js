@@ -261,6 +261,11 @@ test('E2E Configuración IA Híbrida y Consulta en DesktopAppCore', async () => 
     const clearRes = await simulateRequest(app, 'POST', '/api/settings/ai', { clearGeminiKey: true });
     assert.equal(clearRes.statusCode, 200);
     assert.equal(clearRes.json().geminiConfigured, false);
+
+    // La IA Local debe permanecer siempre activa aunque se intente enviar localSemanticEnabled=false
+    const tryDisableRes = await simulateRequest(app, 'POST', '/api/settings/ai', { localSemanticEnabled: false });
+    assert.equal(tryDisableRes.statusCode, 200);
+    assert.equal(tryDisableRes.json().localSemanticEnabled, true);
   } finally {
     fs.rmSync(tempDataDir, { recursive: true, force: true });
     fs.rmSync(tempWsDir, { recursive: true, force: true });
@@ -659,5 +664,91 @@ test('POST /api/document/summary genera resumen IA Local (Offline, 0 tokens) baj
   } finally {
     fs.rmSync(tempDataDir, { recursive: true, force: true });
     fs.rmSync(tempWsDir, { recursive: true, force: true });
+  }
+});
+
+test('Apagar IA Local (localSemanticEnabled=false) omite el motor local y consulta SOLO Gemini API', async () => {
+  const tempDir = path.join(os.tmpdir(), `test_gemini_only_${Date.now()}`);
+  const storage = new StorageManager(tempDir);
+
+  try {
+    const docs = [
+      {
+        id: 'doc_exact',
+        originalName: 'informe_financiero_2026.txt',
+        path: path.join(tempDir, 'informe_financiero_2026.txt'),
+        folder: 'Finanzas',
+        hash: 'h_fin_1',
+        content: 'Informe financiero anual 2026 con balance general y presupuesto aprobado.'
+      }
+    ];
+
+    const engine = new HybridSearchEngine();
+    engine.indexDocuments(docs);
+
+    let geminiCalls = 0;
+    const mockGemini = {
+      searchAndSynthesize: async () => {
+        geminiCalls++;
+        return {
+          synthesis: 'Gemini encontró **informe_financiero_2026.txt** directamente.',
+          citations: [
+            {
+              documentId: 'doc_exact',
+              name: 'informe_financiero_2026.txt',
+              localPath: docs[0].path,
+              folder: 'Finanzas',
+              page: 1,
+              snippet: docs[0].content,
+              confidence: 95,
+              actions: { openFile: true, revealFolder: true }
+            }
+          ],
+          modelUsed: 'gemini-4-hydrogen',
+          tokenUsage: { inputTokens: 120, outputTokens: 40, thoughtTokens: 0, totalTokens: 160, contextWindowTokens: 1048576 }
+        };
+      }
+    };
+
+    // Aunque el texto coincide 100% literalmente en BM25, con IA Local apagada debe ir directo a Gemini
+    const resGeminiOnly = await AiAgentAssistant.processNaturalLanguageQueryAsync(
+      'informe financiero 2026',
+      engine,
+      docs,
+      {
+        localSemanticEnabled: false,
+        geminiClient: mockGemini,
+        geminiApiKey: 'AIzaGeminiOnlyTestKey',
+        geminiFallbackEnabled: true,
+        storage
+      }
+    );
+
+    assert.equal(geminiCalls, 1);
+    assert.equal(resGeminiOnly.usedGemini, true);
+    assert.equal(resGeminiOnly.engineUsed, 'gemini-only');
+    assert.equal(resGeminiOnly.escalationReason, 'local_ai_disabled');
+    assert.equal(resGeminiOnly.citations.length, 1);
+
+    // Si IA Local está apagada y NO hay clave de Gemini, informa claramente sin responder con motor local
+    const resNone = await AiAgentAssistant.processNaturalLanguageQueryAsync(
+      'informe financiero 2026',
+      engine,
+      docs,
+      {
+        localSemanticEnabled: false,
+        geminiClient: mockGemini,
+        geminiApiKey: '',
+        geminiFallbackEnabled: true,
+        storage
+      }
+    );
+
+    assert.equal(resNone.usedGemini, false);
+    assert.equal(resNone.engineUsed, 'none-enabled');
+    assert.equal(resNone.citations.length, 0);
+    assert.ok(resNone.synthesis.includes('GEMINI_API_KEY'));
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });

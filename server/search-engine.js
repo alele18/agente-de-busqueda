@@ -4,6 +4,7 @@ export class HybridSearchEngine {
     this.invertedIndex = new Map(); // term -> Set of docIds
     this.termFreqs = new Map(); // docId -> Map(term -> count)
     this.docLengths = new Map(); // docId -> total words
+    this.docCache = new Map(); // docId -> precomputed normalized text, token arrays & vector norm
     this.avgDocLength = 0;
     this.vocabulary = new Set();
   }
@@ -95,13 +96,14 @@ export class HybridSearchEngine {
   }
 
   /**
-   * Reindexes all documents in memory.
+   * Reindexes all documents in memory with precomputed caches for millisecond searches.
    */
   indexDocuments(docList) {
     this.documents.clear();
     this.invertedIndex.clear();
     this.termFreqs.clear();
     this.docLengths.clear();
+    this.docCache.clear();
     this.vocabulary.clear();
 
     let totalLength = 0;
@@ -111,7 +113,9 @@ export class HybridSearchEngine {
 
       // Index originalName, folder, parentFolder, subfolder, category, extension, tags, and full content
       const folderMeta = HybridSearchEngine.getDocFolderMetadata(doc);
-      const indexableText = `${doc.originalName} ${doc.normalizedName || ''} ${folderMeta} ${doc.extension || ''} ${(doc.tags || []).join(' ')} ${doc.summary || ''} ${doc.content || ''}`;
+      const metaRaw = `${doc.originalName || ''} ${doc.normalizedName || ''} ${folderMeta} ${(doc.tags || []).join(' ')}`;
+      const searchableRaw = `${metaRaw} ${doc.summary || ''} ${doc.content || ''}`;
+      const indexableText = `${metaRaw} ${doc.extension || ''} ${doc.summary || ''} ${doc.content || ''}`;
       const tokens = HybridSearchEngine.tokenize(indexableText);
 
       const freqMap = new Map();
@@ -119,14 +123,36 @@ export class HybridSearchEngine {
         freqMap.set(t, (freqMap.get(t) || 0) + 1);
         this.vocabulary.add(t);
 
-        if (!this.invertedIndex.has(t)) {
-          this.invertedIndex.set(t, new Set());
+        let posting = this.invertedIndex.get(t);
+        if (!posting) {
+          posting = new Set();
+          this.invertedIndex.set(t, posting);
         }
-        this.invertedIndex.get(t).add(doc.id);
+        posting.add(doc.id);
       }
+
+      let docNormSq = 0;
+      for (const dCount of freqMap.values()) {
+        docNormSq += dCount * dCount;
+      }
+
+      const normMeta = HybridSearchEngine.normalizeText(metaRaw);
+      const normDoc = HybridSearchEngine.normalizeText(searchableRaw);
+      const metaTokenSet = new Set(HybridSearchEngine.tokenize(metaRaw));
+      const docTokenSet = new Set(freqMap.keys());
 
       this.termFreqs.set(doc.id, freqMap);
       this.docLengths.set(doc.id, tokens.length);
+      this.docCache.set(doc.id, {
+        searchableRaw,
+        normMeta,
+        normDoc,
+        metaTokenSet,
+        metaTokensArr: Array.from(metaTokenSet),
+        docTokenSet,
+        docTokensArr: Array.from(docTokenSet),
+        docNormSq
+      });
       totalLength += tokens.length;
     }
 
@@ -160,47 +186,36 @@ export class HybridSearchEngine {
   }
 
   /**
-   * Computes Semantic Vectorial Cosine Similarity between query and document.
+   * Computes Semantic Vectorial Cosine Similarity between query and document (O(|queryTokens|) using precomputed docNormSq).
    */
   computeSemanticSimilarity(queryTokens, docId) {
-    const freqMap = this.termFreqs.get(docId) || new Map();
-    const docLen = this.docLengths.get(docId) || 1;
-    const doc = this.documents.get(docId);
-
-    // Build vector representation
-    let dotProduct = 0;
-    let queryNorm = 0;
-    let docNorm = 0;
+    const freqMap = this.termFreqs.get(docId);
+    if (!freqMap) return 0;
+    const cached = this.docCache.get(docId);
+    const docNorm = cached ? cached.docNormSq : 0;
+    if (docNorm === 0) return 0;
 
     const queryFreqs = new Map();
     for (const t of queryTokens) {
       queryFreqs.set(t, (queryFreqs.get(t) || 0) + 1);
     }
 
-    for (const [t, qCount] of queryFreqs.entries()) {
-      const qWeight = qCount;
-      queryNorm += qWeight * qWeight;
+    let dotProduct = 0;
+    let queryNorm = 0;
+    const normMeta = cached ? cached.normMeta : '';
 
-      const dCount = freqMap.get(t) || 0;
-      // Contextual semantic boosting for metadata matches
-      let dWeight = dCount;
-      if (doc) {
-        const metaNorm = HybridSearchEngine.normalizeText(
-          `${doc.originalName || ''} ${HybridSearchEngine.getDocFolderMetadata(doc)} ${(doc.tags || []).join(' ')}`
-        );
-        if (metaNorm.includes(t)) {
-          dWeight += 4.5; // Boost exact metadata/folder alignment
-        }
+    for (const [t, qCount] of queryFreqs.entries()) {
+      queryNorm += qCount * qCount;
+
+      let dWeight = freqMap.get(t) || 0;
+      if (normMeta && normMeta.includes(t)) {
+        dWeight += 4.5; // Boost exact metadata/folder alignment
       }
 
-      dotProduct += qWeight * dWeight;
+      dotProduct += qCount * dWeight;
     }
 
-    for (const [, dCount] of freqMap.entries()) {
-      docNorm += dCount * dCount;
-    }
-
-    if (queryNorm === 0 || docNorm === 0) return 0;
+    if (queryNorm === 0) return 0;
     return dotProduct / (Math.sqrt(queryNorm) * Math.sqrt(docNorm));
   }
 
@@ -212,38 +227,50 @@ export class HybridSearchEngine {
     return term.replace(/^[¿¡"'(\[.,:;]+|[?!.,"')\],:;]+$/g, '');
   }
 
-  computeLiteralDetails(rawQuery, doc) {
-    const trimmed = (rawQuery || '').trim();
+  computeLiteralDetails(rawQuery, doc, preParsed = null) {
+    const trimmed = preParsed ? preParsed.trimmed : (rawQuery || '').trim();
     if (!trimmed || !doc) {
       return { score: 0, termRatio: 0, termHits: 0, activeTermCount: 0, metaHits: 0, metaMatch: false, fullPhraseMatches: false };
     }
 
-    const folderMeta = HybridSearchEngine.getDocFolderMetadata(doc);
-    const metaRaw = `${doc.originalName || ''} ${doc.normalizedName || ''} ${folderMeta} ${(doc.tags || []).join(' ')}`;
-    const searchableRaw = `${metaRaw} ${doc.summary || ''} ${doc.content || ''}`;
-    const normDoc = HybridSearchEngine.normalizeText(searchableRaw);
-    const normMeta = HybridSearchEngine.normalizeText(metaRaw);
-    const normQuery = HybridSearchEngine.normalizeText(HybridSearchEngine.cleanQueryTerm(trimmed) || trimmed);
-    const docTokenSet = new Set(HybridSearchEngine.tokenize(searchableRaw));
-    const docTokensArr = Array.from(docTokenSet);
-    const metaTokenSet = new Set(HybridSearchEngine.tokenize(metaRaw));
-    const metaTokensArr = Array.from(metaTokenSet);
+    let cached = doc.id ? this.docCache.get(doc.id) : null;
+    if (!cached) {
+      const folderMeta = HybridSearchEngine.getDocFolderMetadata(doc);
+      const metaRaw = `${doc.originalName || ''} ${doc.normalizedName || ''} ${folderMeta} ${(doc.tags || []).join(' ')}`;
+      const searchableRaw = `${metaRaw} ${doc.summary || ''} ${doc.content || ''}`;
+      const docTokenSet = new Set(HybridSearchEngine.tokenize(searchableRaw));
+      const metaTokenSet = new Set(HybridSearchEngine.tokenize(metaRaw));
+      cached = {
+        searchableRaw,
+        normMeta: HybridSearchEngine.normalizeText(metaRaw),
+        normDoc: HybridSearchEngine.normalizeText(searchableRaw),
+        metaTokenSet,
+        metaTokensArr: Array.from(metaTokenSet),
+        docTokenSet,
+        docTokensArr: Array.from(docTokenSet)
+      };
+    }
 
-    const rawTermsAll = trimmed
-      .split(/\s+/)
-      .map(t => HybridSearchEngine.cleanQueryTerm(t))
-      .filter(Boolean);
-    const meaningfulTerms = rawTermsAll.filter(t => {
-      const nt = HybridSearchEngine.normalizeText(t);
-      return nt && !HybridSearchEngine.STOP_WORDS.has(nt) && !['quien', 'cual', 'como', 'donde', 'cuando', 'cuanto', 'cuantos', 'que'].includes(nt);
-    });
-    const activeTerms = meaningfulTerms.length > 0 ? meaningfulTerms : rawTermsAll;
+    const { searchableRaw, normMeta, normDoc, metaTokenSet, metaTokensArr, docTokenSet, docTokensArr } = cached;
+    const normQuery = preParsed ? preParsed.normQuery : HybridSearchEngine.normalizeText(HybridSearchEngine.cleanQueryTerm(trimmed) || trimmed);
+    const activeTerms = preParsed ? preParsed.activeTerms : (() => {
+      const rawTermsAll = trimmed
+        .split(/\s+/)
+        .map(t => HybridSearchEngine.cleanQueryTerm(t))
+        .filter(Boolean);
+      const meaningfulTerms = rawTermsAll.filter(t => {
+        const nt = HybridSearchEngine.normalizeText(t);
+        return nt && !HybridSearchEngine.STOP_WORDS.has(nt) && !['quien', 'cual', 'como', 'donde', 'cuando', 'cuanto', 'cuantos', 'que'].includes(nt);
+      });
+      return meaningfulTerms.length > 0 ? meaningfulTerms : rawTermsAll;
+    })();
+    const normalizedTerms = preParsed ? preParsed.normalizedTerms : activeTerms.map(t => HybridSearchEngine.normalizeText(t));
+    const queryHasSpecial = preParsed ? preParsed.queryHasSpecial : /[^a-z0-9]/.test(normQuery);
+    const cleanPhrase = preParsed ? preParsed.cleanPhrase : normalizedTerms.join(' ');
 
     let score = 0;
 
     // 1. Full query phrase match (multi-word, special-char, or exact token — never mid-word substring like "word" in "password")
-    const queryHasSpecial = /[^a-z0-9]/.test(normQuery);
-    const cleanPhrase = activeTerms.map(t => HybridSearchEngine.normalizeText(t)).join(' ');
     const fullPhraseMatches = (
       (normQuery.length >= 2 && ((activeTerms.length >= 2 || queryHasSpecial) ? normDoc.includes(normQuery) : docTokenSet.has(normQuery))) ||
       (activeTerms.length >= 2 && cleanPhrase.length >= 4 && normDoc.includes(cleanPhrase))
@@ -264,8 +291,9 @@ export class HybridSearchEngine {
     let metaHits = 0;
     let exactCaseHits = 0;
     if (activeTerms.length > 0) {
-      for (const term of activeTerms) {
-        const normTerm = HybridSearchEngine.normalizeText(term);
+      for (let i = 0; i < activeTerms.length; i++) {
+        const term = activeTerms[i];
+        const normTerm = normalizedTerms[i];
         if (!normTerm) continue;
         const hasSpecial = /[^a-z0-9]/.test(normTerm);
         const matched = hasSpecial
@@ -465,13 +493,73 @@ export class HybridSearchEngine {
     let maxLexical = 0.0001;
     let maxSemantic = 0.0001;
 
-    // Calculate raw scores across matching documents
+    // Pre-parse query once outside the loop
+    const rawTermsAll = trimmedQuery
+      .split(/\s+/)
+      .map(t => HybridSearchEngine.cleanQueryTerm(t))
+      .filter(Boolean);
+    const meaningfulTerms = rawTermsAll.filter(t => {
+      const nt = HybridSearchEngine.normalizeText(t);
+      return nt && !HybridSearchEngine.STOP_WORDS.has(nt) && !['quien', 'cual', 'como', 'donde', 'cuando', 'cuanto', 'cuantos', 'que'].includes(nt);
+    });
+    const activeTerms = meaningfulTerms.length > 0 ? meaningfulTerms : rawTermsAll;
+    const normalizedTerms = activeTerms.map(t => HybridSearchEngine.normalizeText(t));
+    const normQuery = HybridSearchEngine.normalizeText(HybridSearchEngine.cleanQueryTerm(trimmedQuery) || trimmedQuery);
+    const queryHasSpecial = /[^a-z0-9]/.test(normQuery);
+    const hasSpecialTerm = normalizedTerms.some(nt => /[^a-z0-9]/.test(nt));
+    const preParsed = {
+      trimmed: trimmedQuery,
+      normQuery,
+      activeTerms,
+      normalizedTerms,
+      queryHasSpecial,
+      cleanPhrase: normalizedTerms.join(' ')
+    };
+
+    // Fast candidate selection via invertedIndex + vocabulary prefix scan (avoids scanning thousands of unrelated docs)
+    let candidateEntries = null;
+    if (!hasSpecialTerm && (queryTokens.length > 0 || normalizedTerms.length > 0)) {
+      const candidateIds = new Set();
+      const lookupTerms = new Set([...queryTokens, ...normalizedTerms.filter(Boolean)]);
+      const prefixTerms = normalizedTerms.filter(nt => nt && nt.length >= 4);
+
+      for (const t of lookupTerms) {
+        const posting = this.invertedIndex.get(t);
+        if (posting) {
+          for (const id of posting) candidateIds.add(id);
+        }
+      }
+
+      if (prefixTerms.length > 0) {
+        for (const vocabToken of this.vocabulary) {
+          for (let i = 0; i < prefixTerms.length; i++) {
+            if (vocabToken.startsWith(prefixTerms[i])) {
+              const posting = this.invertedIndex.get(vocabToken);
+              if (posting) {
+                for (const id of posting) candidateIds.add(id);
+              }
+              break;
+            }
+          }
+        }
+      }
+
+      candidateEntries = [];
+      for (const id of candidateIds) {
+        const doc = this.documents.get(id);
+        if (doc) candidateEntries.push([id, doc]);
+      }
+    }
+
+    const iterableDocs = candidateEntries !== null ? candidateEntries : this.documents.entries();
+
+    // Calculate raw scores across candidate documents
     const scoredDocs = [];
-    for (const [docId, doc] of this.documents.entries()) {
+    for (const [docId, doc] of iterableDocs) {
       if (!matchesFilter(doc)) continue;
       const lexScore = queryTokens.length > 0 ? this.computeBm25(queryTokens, docId) : 0;
       const semScore = queryTokens.length > 0 ? this.computeSemanticSimilarity(queryTokens, docId) : 0;
-      const literalDetails = this.computeLiteralDetails(trimmedQuery, doc);
+      const literalDetails = this.computeLiteralDetails(trimmedQuery, doc, preParsed);
       const literalScore = literalDetails.score;
 
       if (lexScore > maxLexical) maxLexical = lexScore;
@@ -519,7 +607,6 @@ export class HybridSearchEngine {
 
       const minThreshold = activeCount >= 3 ? 0.24 : 0.14;
       if (hybridScore > minThreshold || literalScore >= 0.45) {
-        const bestSnippet = this.extractBestSnippet(doc.content, queryTokens, 300, trimmedQuery);
         results.push({
           document: doc,
           score: Number(hybridScore.toFixed(4)),
@@ -529,13 +616,17 @@ export class HybridSearchEngine {
           matchedTermsCount: termHits,
           metaMatch: Boolean(literalDetails.metaMatch),
           totalQueryTerms: activeCount,
-          bestSnippet
+          bestSnippet: null
         });
       }
     }
 
-    // Sort descending by hybrid score
+    // Sort descending by hybrid score FIRST, then compute snippets ONLY for topK winners
     results.sort((a, b) => b.score - a.score);
-    return results.slice(0, topK);
+    const topResults = results.slice(0, topK);
+    for (const item of topResults) {
+      item.bestSnippet = this.extractBestSnippet(item.document.content, queryTokens, 300, trimmedQuery);
+    }
+    return topResults;
   }
 }

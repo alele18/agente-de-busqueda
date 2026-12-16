@@ -4,6 +4,7 @@ import HomeView from './components/HomeView';
 import ExplorerView from './components/ExplorerView';
 import InboxView from './components/InboxView';
 import SettingsView from './components/SettingsView';
+import { fileToBase64 } from './utils/fileUpload';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState('home');
@@ -69,11 +70,29 @@ export default function App() {
   useEffect(() => {
     loadAllData();
 
-    const heartbeatInterval = setInterval(() => {
+    const sendHeartbeat = () => {
       fetch('/api/heartbeat').catch(() => { });
-    }, 15000);
+    };
 
-    return () => clearInterval(heartbeatInterval);
+    const heartbeatInterval = setInterval(sendHeartbeat, 15000);
+
+    const handleWindowFocus = () => {
+      sendHeartbeat();
+      loadAllData();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        sendHeartbeat();
+      }
+    };
+    window.addEventListener('focus', handleWindowFocus);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(heartbeatInterval);
+      window.removeEventListener('focus', handleWindowFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, []);
 
   useEffect(() => {
@@ -168,7 +187,7 @@ export default function App() {
       const data = await res.json();
       if (data.success) {
         showFeedback(`Carpeta renombrada de "${data.oldName}" a "${data.newName}"`);
-        loadAllData();
+        await loadAllData();
         return true;
       } else {
         showFeedback(`Error: ${data.error}`);
@@ -177,6 +196,31 @@ export default function App() {
     } catch (err) {
       showFeedback('Error renombrando carpeta: ' + err.message);
       return false;
+    }
+  };
+
+  const handleDeleteFolder = async (folderName, moveFilesToInbox = true) => {
+    try {
+      const res = await fetch('/api/folders/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderName, moveFilesToInbox })
+      });
+      const data = await res.json();
+      if (data.success) {
+        const extra = data.movedToInboxCount > 0
+          ? ` (${data.movedToInboxCount} archivo(s) movidos a Bandeja de Entrada)`
+          : '';
+        showFeedback(`Carpeta "${data.folderName}" eliminada del agente${extra}.`);
+        await loadAllData();
+        return { success: true };
+      } else {
+        showFeedback(`Error: ${data.error}`);
+        return { success: false, error: data.error };
+      }
+    } catch (err) {
+      showFeedback('Error eliminando carpeta: ' + err.message);
+      return { success: false, error: err.message };
     }
   };
 
@@ -399,6 +443,36 @@ export default function App() {
     window.open(`/api/backup/download${query}`, '_blank');
   };
 
+  const handleRestoreBackup = async (file) => {
+    if (!file) return { success: false, error: 'Selecciona un archivo .zip válido.' };
+    try {
+      showFeedback(`Restaurando respaldo completo "${file.name}"...`);
+      const base64 = await fileToBase64(file);
+      const res = await fetch('/api/backup/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileName: file.name, base64 })
+      });
+      const data = await res.json();
+      if (data.success) {
+        if (data.restoredTheme === 'dark' || data.restoredTheme === 'light') {
+          setTheme(data.restoredTheme);
+        }
+        showFeedback(
+          `Respaldo migrado con éxito: ${data.restoredFilesCount || 0} archivo(s) y ${data.restoredFoldersCount || 0} carpeta(s) restaurados (SHA-256 verificado).`
+        );
+        await loadAllData();
+        return data;
+      } else {
+        showFeedback(`Error al restaurar respaldo: ${data.error || 'Archivo inválido'}`);
+        return data;
+      }
+    } catch (err) {
+      showFeedback('Error restaurando respaldo: ' + err.message);
+      return { success: false, error: err.message };
+    }
+  };
+
   const handleChangeTheme = async (nextTheme) => {
     const normalized = nextTheme === 'dark' ? 'dark' : 'light';
     setTheme(normalized);
@@ -573,12 +647,14 @@ export default function App() {
         {activeTab === 'settings' && (
           <SettingsView
             status={status}
+            folders={folders}
             theme={theme}
             onChangeTheme={handleChangeTheme}
             auditLog={auditLog}
             onUndoOperation={handleUndoOperation}
             onExportBackup={handleExportBackup}
             onDownloadBackup={handleDownloadBackup}
+            onRestoreBackup={handleRestoreBackup}
             onRevealFolder={handleRevealFolder}
             onExportCsv={handleExportCsv}
             onReindex={handleReindex}
@@ -586,6 +662,12 @@ export default function App() {
             onUpdateAiSettings={handleUpdateAiSettings}
             onPrepareLocalAi={handlePrepareLocalAi}
             onTestGemini={handleTestGemini}
+            onUploadFolder={handleUploadFolder}
+            onUploadFiles={handleUploadFiles}
+            onCreateFolder={handleCreateFolder}
+            onRenameFolder={handleRenameFolder}
+            onDeleteFolder={handleDeleteFolder}
+            onGoToExplorer={() => setActiveTab('explorer')}
             feedbackMsg={feedbackMsg}
           />
         )}
